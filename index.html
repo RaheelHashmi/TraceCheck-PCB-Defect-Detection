@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TraceCheck · PCB inspection</title>
+<style>
+*{box-sizing:border-box}body{background:#101819;color:#edf4f2;font:16px system-ui;margin:4vw auto;padding:0 20px;max-width:1080px}
+header,main,.row{display:flex;gap:14px;align-items:center;justify-content:space-between}main{align-items:flex-start;gap:24px}
+h1{letter-spacing:-1px}small,label,summary{color:#9eb7b4;font:13px monospace}section{flex:1;min-width:0}
+canvas{width:100%;border-radius:10px}aside{width:330px;background:#1a2729;border:1px solid #354444;padding:22px;border-radius:12px}
+button{background:#9ceac4;color:#14211c;font-weight:bold;padding:12px;border:none;border-radius:7px;cursor:pointer}button:hover{filter:brightness(.88)}
+input{width:100%;margin:10px 0;accent-color:#9ceac4}p{color:#b9cac9;font-size:14px}details{margin-top:20px;border-top:1px solid #364748;padding-top:16px}summary{cursor:pointer}
+li{padding:6px;color:#ffd073}b{float:right;color:white}video{width:100%} @media(max-width:760px){main{display:block}aside{width:100%}}
+</style>
+<header><h1>TraceCheck</h1><small>PCB / VISUAL INSPECTION</small></header>
+<main><section><canvas width="640" height="640" id="board"></canvas>
+<div class="row"><small id="source"></small><button id="next">Next board →</button></div></section>
+<aside><small>INSPECTION RESULTS</small><h2 id="statusText">Loading…</h2><p id="timing"></p>
+<label>Minimum score <b id="value">50%</b><input id="cut" type="range" min="10" max="95" value="50"></label>
+<ol id="list"></ol>
+<details><summary>Upload aligned pair</summary><p>Use high-contrast 640 × 640 images.</p>
+<label>Golden reference<input id="gold" type="file" accept="image/*"></label>
+<label>Test board<input id="part" type="file" accept="image/*"></label><button id="run">Inspect pair</button></details>
+<details><summary>Live camera</summary><p>Fix camera and lighting. Center a good board, capture it, then swap in a matching board in exactly the same position.</p>
+<video id="feed" muted playsinline></video><div class="row"><button id="camera">Start camera</button><button id="capture" disabled>Set reference</button></div></details>
+<p>Prototype for aligned, binarized boards. Verify flags manually.</p></aside></main>
+<script>
+const $=id=>document.getElementById(id), ctx=$('board').getContext('2d'), video=$('feed')
+let index=0, pair, generation=0, live=false
+function error(e){$('statusText').textContent=e.message;$('list').replaceChildren();$('timing').textContent=''}
+async function inspect(ref,test,name,g){
+ const form=new FormData()
+ form.append('ref',ref);form.append('test',test);form.append('threshold',$('cut').value/100)
+ const response=await fetch('/inspect',{method:'POST',body:form}), data=await response.json()
+ if(g!==generation)return
+ if(!response.ok)throw Error(data.error||'Inspection failed')
+ const img=await createImageBitmap(test)
+ if(g!==generation){img.close();return}
+ pair=[ref,test,name];ctx.drawImage(img,0,0);img.close()
+ $('source').textContent=name;$('statusText').textContent=data.results.length+' regions flagged'
+ $('timing').textContent=data.ms+' ms · model and preprocessing'
+ $('list').replaceChildren()
+ data.results.forEach(({box:[x,y,r,b],label,score},i)=>{
+ ctx.strokeStyle=ctx.fillStyle='#ffac22';ctx.lineWidth=3;ctx.strokeRect(x,y,r-x,b-y)
+ let top=Math.max(0,y-19),left=Math.min(x,612)
+ ctx.fillRect(left,top,28,19);ctx.fillStyle='black';ctx.font='bold 15px monospace';ctx.fillText(i+1,left+4,top+15)
+ let li=document.createElement('li');li.textContent=label;let val=document.createElement('b');val.textContent=Math.round(score*100)+'%';li.append(val);$('list').append(li)
+ })
+}
+function stop(){generation++;live=false;video.srcObject?.getTracks().forEach(t=>t.stop());video.srcObject=null;$('camera').textContent='Start camera';$('capture').disabled=true}
+async function sample(){
+ stop();const g=generation,n=index++%500
+ try{const files=await Promise.all([0,1].map(async side=>{
+ let r=await fetch('/sample/'+n+'/'+side);if(!r.ok)throw Error('Download DeepPCB or upload a pair');return r.blob()}))
+ await inspect(...files,'DeepPCB / '+String(n+1).padStart(3,'0'),g)}catch(e){error(e)}
+}
+$('next').onclick=sample
+$('cut').oninput=()=>$('value').textContent=$('cut').value+'%'
+$('cut').onchange=()=>{if(pair&&!live)inspect(...pair,++generation).catch(error)}
+$('run').onclick=()=>{stop();if(!$('gold').files.length||!$('part').files.length)return error(Error('Select both images'))
+ inspect($('gold').files[0],$('part').files[0],'Uploaded pair',generation).catch(error)}
+$('camera').onclick=async()=>{
+ if(video.srcObject)return stop()
+ try{video.srcObject=await navigator.mediaDevices.getUserMedia({video:true});await video.play();$('capture').disabled=false;$('camera').textContent='Stop camera'}catch(e){stop();error(e)}
+}
+function frame(){
+ let c=document.createElement('canvas'),s=Math.min(video.videoWidth,video.videoHeight);c.width=c.height=640
+ c.getContext('2d').drawImage(video,(video.videoWidth-s)/2,(video.videoHeight-s)/2,s,s,0,0,640,640)
+ return new Promise(resolve=>c.toBlob(resolve))
+}
+$('capture').onclick=async()=>{
+ const g=++generation;live=true
+ try{let ref=await frame();while(g===generation){await inspect(ref,await frame(),'Camera / center crop',g)}}catch(e){stop();error(e)}
+}
+sample()
+</script></html>
